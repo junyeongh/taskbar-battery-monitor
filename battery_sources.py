@@ -18,6 +18,7 @@ class Battery:
     charging: bool = False
     detail: str = ""  # tooltip text
     stale: bool = False  # device asleep; percent is the last known value
+    kind: str = "Mouse"  # Mouse / Headset / Keyboard, picks the icon
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +87,8 @@ def read_steelseries() -> list[Battery]:
             continue
         if not known:
             detail += "\n(asleep: last known level)"
-        out.append(Battery(name, percent, bool(levels.get("charging")), detail, stale=not known))
+        out.append(Battery(name, percent, bool(levels.get("charging")), detail, stale=not known,
+                           kind=dev.get("deviceTypeName", "Mouse")))
     return out
 
 

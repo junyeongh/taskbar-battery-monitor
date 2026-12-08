@@ -1,4 +1,4 @@
-"""Shows mouse/headset battery levels in the Windows 11 taskbar (Deskband11Lib + PySide6)."""
+"""Shows mouse/headset/keyboard battery levels in the Windows 11 taskbar (Deskband11Lib + PySide6)."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import sys
 import threading
 import winreg
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 
 from deskband11lib import TaskbarContentHostOptions, TaskbarContentPlacement
 from deskband11lib.qt import QtTaskbarWidgetController
@@ -17,8 +17,14 @@ from battery_sources import Battery, read_all
 
 POLL_SECONDS = 60
 LOW_PERCENT = 20
-ITEM_WIDTH = 62
-MAX_ITEMS = 3
+SHOW_NAMES = False
+MAX_ITEMS = 4
+
+# Segoe Fluent Icons glyphs (built into Windows 11)
+ICON_FONT = "Segoe Fluent Icons"
+ICONS = {"Mouse": "", "Headset": "", "Keyboard": ""}
+ICON_PT, TEXT_PT = 11, 9
+ICON_GAP, ITEM_GAP, RIGHT_PAD = 5, 14, 4
 
 
 def light_taskbar() -> bool:
@@ -62,64 +68,99 @@ class BatteryWidget(QWidget):
     def __init__(self, poller: Poller) -> None:
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.items = poller.latest
+        self.setMouseTracking(True)
+        # The taskbar-hosted window is never the active window; Qt hides tooltips for inactive windows by default.
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
+        self._hover_item: Battery | None = None
+        self._hover_timer = QTimer(self, singleShot=True, interval=500)
+        self._hover_timer.timeout.connect(self._show_tooltip)
+        self.items: list[Battery] = poller.latest
+        self.item_rects: list[tuple[QRect, Battery]] = []
         poller.updated.connect(self.set_items)
 
     def set_items(self, items: list[Battery]) -> None:
         self.items = items
-        self.setToolTip("\n\n".join(
-            f"{b.detail or b.name}\n{'—' if b.percent is None else f'{b.percent}%'}{' (charging)' if b.charging else ''}"
-            for b in items) or "No devices found")
         self.update()
+
+    @staticmethod
+    def label(b: Battery, show_name: bool) -> str:
+        pct = "—" if b.percent is None else f"{b.percent}%"
+        return f"{b.name} {pct}" if show_name else pct
+
+    @staticmethod
+    def tooltip(b: Battery) -> str:
+        pct = "unknown" if b.percent is None else f"{b.percent}%"
+        state = " · charging" if b.charging else ""
+        return f"{b.name}: {pct}{state}\n{b.detail}".strip()
+
+    # Hover: Deskband11Lib only places the window, so hover is plain Qt. Qt's own tooltip timer never fires here
+    # (the taskbar keeps re-sending Enter events, which reset it), so a timer of our own shows the tooltip.
+    def _hit(self, pos) -> tuple[QRect, Battery] | None:
+        return next(((r, b) for r, b in self.item_rects if r.contains(pos)), None)
+
+    def mouseMoveEvent(self, e) -> None:
+        hit = self._hit(e.position().toPoint())
+        if hit is None:
+            self._hover_timer.stop()
+            QToolTip.hideText()
+        elif hit[1] is not self._hover_item or not QToolTip.isVisible():
+            self._hover_item = hit[1]
+            self._hover_timer.start()
+
+    def leaveEvent(self, _e) -> None:
+        if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._hover_timer.stop()
+            self._hover_item = None
+            QToolTip.hideText()
+
+    def _show_tooltip(self) -> None:
+        hit = self._hit(self.mapFromGlobal(QCursor.pos()))
+        if hit is not None:
+            rect, b = hit
+            QToolTip.showText(QCursor.pos(), self.tooltip(b), self, rect)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         fg = QColor(0, 0, 0) if light_taskbar() else QColor(255, 255, 255)
-        dim = QColor(fg)
-        dim.setAlphaF(0.65)
+        icon_font, text_font = QFont(ICON_FONT, ICON_PT), QFont("Segoe UI", TEXT_PT)
+        icon_fm, text_fm = QFontMetrics(icon_font), QFontMetrics(text_font)
         h = self.height()
 
-        if not self.items:
-            p.setPen(dim)
-            p.setFont(QFont("Segoe UI", 9))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "…")
-            return
+        # Lay out from the right edge (next to the tray) towards the left.
+        self.item_rects = []
+        x = self.width() - RIGHT_PAD
+        for b in reversed(self.items[:MAX_ITEMS]):
+            icon = ICONS.get(b.kind, ICONS["Mouse"])
+            text = self.label(b, SHOW_NAMES)
+            iw, tw = icon_fm.horizontalAdvance(icon), text_fm.horizontalAdvance(text)
+            left = x - (iw + ICON_GAP + tw)
+            if left < 0:
+                break
 
-        for i, b in enumerate(self.items[:MAX_ITEMS]):
-            x = i * ITEM_WIDTH
-            # name
-            p.setFont(QFont("Segoe UI", 8))
-            p.setPen(dim)
-            p.drawText(x, 4, ITEM_WIDTH, h // 2 - 4, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, b.name)
-            # battery icon + percent
             low = b.percent is not None and b.percent <= LOW_PERCENT
             color = QColor(232, 72, 85) if low else (QColor(108, 203, 95) if b.charging else QColor(fg))
-            if b.stale:
+            if b.stale or b.percent is None:
                 color.setAlphaF(0.5)
-            text = "—" if b.percent is None else f"{b.percent}%"
-            p.setFont(QFont("Segoe UI Semibold", 10))
-            tw = p.fontMetrics().horizontalAdvance(text)
-            icon_w, icon_h = 14, 8
-            total = icon_w + 4 + tw
-            ix = x + (ITEM_WIDTH - total) // 2
-            iy = h // 2 + 5
-            p.setPen(QPen(dim, 1))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(ix, iy, icon_w - 2, icon_h, 1.5, 1.5)
-            p.fillRect(ix + icon_w - 2, iy + 2, 2, icon_h - 4, dim)
-            if b.percent is not None:
-                p.fillRect(ix + 2, iy + 2, max(1, round((icon_w - 6) * b.percent / 100)), icon_h - 3, color)
+
             p.setPen(color)
-            p.drawText(ix + icon_w + 4, iy - 5, tw + 2, icon_h + 10, Qt.AlignmentFlag.AlignVCenter, text)
+            p.setFont(icon_font)
+            p.drawText(QRect(left, 0, iw, h), Qt.AlignmentFlag.AlignCenter, icon)
+            p.setFont(text_font)
+            p.drawText(QRect(left + iw + ICON_GAP, 0, tw + 1, h), Qt.AlignmentFlag.AlignVCenter, text)
+
+            self.item_rects.append((QRect(left - ITEM_GAP // 2, 0, iw + ICON_GAP + tw + ITEM_GAP, h), b))
+            x = left - ITEM_GAP
 
 
 def main() -> None:
     app = QApplication(sys.argv)
     poller = Poller()
 
+    item_width = 110 if SHOW_NAMES else 64
     options = TaskbarContentHostOptions(
-        preferred_width=ITEM_WIDTH * MAX_ITEMS,
+        preferred_width=item_width * MAX_ITEMS,
         preferred_height=48,
         placement=TaskbarContentPlacement.BEFORE_NOTIFICATION_AREA,
     )
