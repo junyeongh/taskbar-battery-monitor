@@ -9,9 +9,9 @@ import sys
 import threading
 import winreg
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
-from PySide6.QtWidgets import QApplication, QToolTip, QWidget
+from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QPointF, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import QApplication, QMenu, QToolTip, QWidget
 
 from deskband11lib import TaskbarContentHostOptions, TaskbarContentPlacement
 from deskband11lib.qt import QtTaskbarWidgetController
@@ -23,6 +23,7 @@ ICON_FONT = "Segoe Fluent Icons"
 ICONS = {"Mouse": "", "Headset": "", "Keyboard": ""}
 ICON_PT, TEXT_PT = 11, 9
 ICON_GAP, ITEM_GAP, RIGHT_PAD = 5, 14, 4
+KEBAB_W = 20  # menu button at the right edge
 
 
 def light_taskbar() -> bool:
@@ -76,8 +77,10 @@ class Poller(QObject):
 
 
 class BatteryWidget(QWidget):
-    def __init__(self, poller: Poller) -> None:
+    def __init__(self, poller: Poller, show_menu=None) -> None:
         super().__init__()
+        self._show_menu = show_menu  # called with the kebab button's global top-right and bottom-right corners
+        self._kebab_hover = False
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         # The taskbar-hosted window is never the active window; Qt hides tooltips for inactive windows by default.
@@ -126,6 +129,7 @@ class BatteryWidget(QWidget):
         return next(((r, b) for r, b in self.item_rects if r.contains(pos)), None)
 
     def mouseMoveEvent(self, e) -> None:
+        self._set_kebab_hover(self._kebab_rect().contains(e.position().toPoint()))
         hit = self._hit(e.position().toPoint())
         if hit is None:
             self._hover_timer.stop()
@@ -139,6 +143,25 @@ class BatteryWidget(QWidget):
             self._hover_timer.stop()
             self._hover_item = None
             QToolTip.hideText()
+            self._set_kebab_hover(False)
+
+    # Kebab (⋮) button at the right edge opens the menu.
+    def _kebab_rect(self) -> QRect:
+        return QRect(self.width() - KEBAB_W, (self.height() - KEBAB_W) // 2, KEBAB_W, KEBAB_W)
+
+    def _set_kebab_hover(self, hover: bool) -> None:
+        if hover != self._kebab_hover:
+            self._kebab_hover = hover
+            self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.MouseButton.LeftButton and self._kebab_rect().contains(e.position().toPoint()):
+            self._hover_timer.stop()
+            QToolTip.hideText()
+            if self._show_menu is not None:
+                rect = self._kebab_rect()
+                self._show_menu(self.mapToGlobal(rect.topRight()), self.mapToGlobal(rect.bottomRight()))
+            self._set_kebab_hover(False)
 
     def _show_tooltip(self) -> None:
         hit = self._hit(self.mapFromGlobal(QCursor.pos()))
@@ -157,9 +180,26 @@ class BatteryWidget(QWidget):
         icon_fm, text_fm = QFontMetrics(icon_font), QFontMetrics(text_font)
         h = self.height()
 
-        # Lay out from the right edge (next to the tray) towards the left.
+        # Kebab button: three dots, with a soft background while hovered.
+        kebab = self._kebab_rect()
+        if self._kebab_hover:
+            hover_bg = QColor(fg)
+            hover_bg.setAlphaF(0.12)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(hover_bg)
+            p.drawRoundedRect(kebab, 4, 4)
+        dot = QColor(fg)
+        dot.setAlphaF(0.8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(dot)
+        cx, cy = kebab.center().x() + 0.5, kebab.center().y() + 0.5
+        for dy in (-5, 0, 5):
+            p.drawEllipse(QPointF(cx, cy + dy), 1.5, 1.5)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Lay out from the kebab button (next to the tray) towards the left.
         self.item_rects = []
-        x = self.width() - RIGHT_PAD
+        x = self.width() - KEBAB_W - RIGHT_PAD
         for b in reversed(self.items[: self.config["display"]["max_items"]]):
             icon = ICONS.get(b.kind, ICONS["Mouse"])
             text = self.label(b, show_names)
@@ -186,7 +226,7 @@ class BatteryWidget(QWidget):
 def host_options(config: dict) -> TaskbarContentHostOptions:
     item_width = 110 if config["general"]["show_names"] else 64
     return TaskbarContentHostOptions(
-        preferred_width=item_width * config["display"]["max_items"],
+        preferred_width=item_width * config["display"]["max_items"] + KEBAB_W,
         preferred_height=48,
         placement=TaskbarContentPlacement.BEFORE_NOTIFICATION_AREA,
     )
@@ -233,10 +273,32 @@ class App(QObject):
         self._reload_timer.start()
 
     def _start_controller(self) -> None:
-        self.controller = QtTaskbarWidgetController(lambda: BatteryWidget(self.poller), host_options(self.poller.config))
+        self.controller = QtTaskbarWidgetController(lambda: BatteryWidget(self.poller, self.show_menu),
+                                                    host_options(self.poller.config))
         self.controller.attach_failed.connect(lambda e: print("attach failed:", e, file=sys.stderr))
         self.controller.error.connect(lambda e: print("error:", e, file=sys.stderr))
         self.controller.start()
+
+    def show_menu(self, top_right: QPoint, bottom_right: QPoint) -> None:
+        menu = QMenu()
+        menu.addAction("Refresh now", self.poller.poll)
+        menu.addAction("Open config.json", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(CONFIG_PATH))))
+        menu.addSeparator()
+        menu.addAction("Exit", self.quit)
+        # Right-aligned with the button; above it on a bottom taskbar, below it on a top one.
+        size = menu.sizeHint()
+        screen = QApplication.screenAt(top_right) or QApplication.primaryScreen()
+        if top_right.y() > screen.geometry().center().y():
+            pos = QPoint(top_right.x() - size.width() + 1, top_right.y() - size.height())
+        else:
+            pos = QPoint(bottom_right.x() - size.width() + 1, bottom_right.y() + 1)
+        menu.exec(pos)
+
+    def quit(self) -> None:
+        # Stop the host first so the taskbar gets its original layout back, then end the event loop.
+        self.timer.stop()
+        self.controller.stop()
+        QApplication.quit()
 
     def reload(self) -> None:
         self._watch_file()
