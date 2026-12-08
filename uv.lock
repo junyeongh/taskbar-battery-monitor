@@ -115,7 +115,7 @@ wheels = [
 [[package]]
 name = "taskbar-battery-monitor"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "deskband11lib" },
     { name = "hidapi" },
