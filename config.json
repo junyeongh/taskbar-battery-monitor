@@ -1,17 +1,23 @@
 {
   "$schema": "./config.schema.json",
   "general": {
-    "poll_seconds": 60,
+    "poll_seconds": 5,
     "low_percent": 20,
-    "show_names": false
+    "show_names": true
   },
   "devices": {
     "steelseries": [
-      { "type": "Mouse", "name": "sensei_rival_pro", "display_name": "Sensei" },
-      { "type": "Headset", "name": "arctis_nova_pro_omni_tx", "display_name": "Arctis" }
+      { "type": "Mouse", "name": "sensei_rival_pro" },
+      { "type": "Headset", "name": "arctis_nova_pro_omni_tx" }
     ],
     "hid": [
-      { "type": "Mouse", "name": "atk_x1", "display_name": "ATK X1", "protocol": "atk", "dongle": ["0x373B", "0x11D9"] }
+      {
+        "type": "Mouse",
+        "name": "atk_x1",
+        "display_name": "ATK X1",
+        "protocol": "atk",
+        "dongle": ["0x373B", "0x11D9"]
+      }
     ]
   },
   "display": {

@@ -58,13 +58,15 @@ def device_type(value: str | None) -> str:
 
 @dataclass
 class Battery:
-    name: str  # display name
+    name: str  # SteelSeries: GG's product name; HID: config display_name
     percent: int | None  # None = unknown / device asleep
     charging: bool = False
-    detail: str = ""  # tooltip text
+    note: str = ""  # state shown after the name in the tooltip, e.g. "asleep or off"
     stale: bool = False  # device asleep; percent is the last known value
     kind: str = "Mouse"  # Mouse / Headset / Keyboard, picks the icon
     id: str = ""  # config "name", used for display ordering
+    spare: int | None = None  # SteelSeries base-station spare battery, if the device has one
+    spare_charging: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -117,21 +119,17 @@ def read_steelseries(entries: list[dict]) -> list[Battery]:
         except Exception:
             continue
 
-        name = entry.get("display_name") or dev.get("display_name") or dev["name"]
+        name = dev.get("display_name") or dev.get("full_name") or dev["name"]  # GG's product name
         known = levels.get("primaryStatusKnown", levels.get("statusKnown", True))
         percent = levels.get("percent")
         if percent is None and "level" in levels and levels.get("numLevels"):
             percent = round(100 * (levels["level"] + 1) / levels["numLevels"])
-        detail = f"{dev.get('display_name', name)}"
-        if levels.get("backupPercent"):
-            detail += f"\nSpare battery: {levels['backupPercent']}%" + (" (charging)" if levels.get("backupCharging") else "")
         if not known and not percent:
             # e.g. headset switched off and never read: hide it rather than showing 0%.
             continue
-        if not known:
-            detail += "\n(asleep: last known level)"
-        out.append(Battery(name, percent, bool(levels.get("charging")), detail, stale=not known,
-                           kind=device_type(entry.get("type") or dev.get("deviceTypeName")), id=dev["name"]))
+        out.append(Battery(name, percent, bool(levels.get("charging")), stale=not known,
+                           kind=device_type(entry.get("type") or dev.get("deviceTypeName")), id=dev["name"],
+                           spare=levels.get("backupPercent") or None, spare_charging=bool(levels.get("backupCharging"))))
     return out
 
 
@@ -182,15 +180,15 @@ def _read_atk(entry: dict) -> Battery | None:
         if batt is None:
             last = _atk_last.get(key)
             if last:
-                return Battery(name, last.percent, False, f"{name}\n(asleep: last known level)", stale=True, kind=kind, id=key)
-            return Battery(name, None, detail=f"{name}: asleep or off", kind=kind, id=key)
+                return Battery(name, last.percent, stale=True, kind=kind, id=key)
+            return Battery(name, None, note="asleep or off", kind=kind, id=key)
         # data[0] = battery %, data[1] = charging flag (data length is 2)
         level, charge = batt[6], batt[7]
-        b = Battery(name, min(level, 100), charging=bool(charge), detail=name, kind=kind, id=key)
+        b = Battery(name, min(level, 100), charging=bool(charge), kind=kind, id=key)
         _atk_last[key] = b
         return b
     except OSError:
-        return Battery(name, None, detail=f"{name}: dongle busy (is the web hub open?)", kind=kind, id=key)
+        return Battery(name, None, note="dongle busy, is the web hub open?", kind=kind, id=key)
     finally:
         h.close()
 

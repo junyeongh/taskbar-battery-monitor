@@ -105,9 +105,20 @@ class BatteryWidget(QWidget):
 
     @staticmethod
     def tooltip(b: Battery) -> str:
-        pct = "unknown" if b.percent is None else f"{b.percent}%"
-        state = " · charging" if b.charging else ""
-        return f"{b.name}: {pct}{state}\n{b.detail}".strip()
+        """Always two lines: name (+ state) and battery (+ spare battery if the device has one)."""
+        name = b.name
+        if b.stale:
+            name += " (asleep)"
+        elif b.note:
+            name += f" ({b.note})"
+        level = "—" if b.percent is None else f"{b.percent}%"
+        if b.charging:
+            level += ", charging"
+        if b.stale:
+            level += " (last known level)"
+        if b.spare is not None:
+            level += f" (Spare: {b.spare}%{', charging' if b.spare_charging else ''})"
+        return f"{name}\n{level}"
 
     # Hover: Deskband11Lib only places the window, so hover is plain Qt. Qt's own tooltip timer never fires here
     # (the taskbar keeps re-sending Enter events, which reset it), so a timer of our own shows the tooltip.

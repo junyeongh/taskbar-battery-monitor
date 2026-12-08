@@ -38,7 +38,7 @@
       "properties": {
         "steelseries": {
           "type": "array",
-          "description": "Devices read through SteelSeries GG (GG must be running).",
+          "description": "Devices read through SteelSeries GG (GG must be running). The tooltip uses GG's product name.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -49,10 +49,6 @@
                 "minLength": 1,
                 "description": "GG's internal device name, e.g. sensei_rival_pro (listed by the engine's /devices endpoint).",
                 "examples": ["sensei_rival_pro", "arctis_nova_pro_omni_tx"]
-              },
-              "display_name": {
-                "type": "string",
-                "description": "Short name for the taskbar and tooltip. Defaults to GG's product name."
               },
               "type": { "$ref": "#/$defs/deviceType" }
             }
