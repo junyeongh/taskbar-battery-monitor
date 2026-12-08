@@ -11,6 +11,40 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+CONFIG_PATH = Path(__file__).with_name("config.json")
+DEFAULT_CONFIG = {
+    "poll_seconds": 60,
+    "low_percent": 20,
+    "show_names": False,
+    "max_items": 4,
+    "steelseries": {"enabled": True, "types": ["Mouse", "Headset", "Keyboard"], "short_names": {}, "hide": []},
+    "atk": {"enabled": True, "name": "ATK", "dongles": [["0x373B", "0x11D9"]]},
+}
+
+
+def load_config(strict: bool = False) -> dict:
+    """Reads config.json next to this file; missing keys fall back to DEFAULT_CONFIG.
+
+    strict=True raises on a missing or malformed file instead of returning the defaults (used by hot reload,
+    so a half-saved file keeps the current settings).
+    """
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(user, dict):
+            raise ValueError("config.json must contain a JSON object")
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return cfg
+    for key, value in user.items():
+        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+            cfg[key].update(value)
+        else:
+            cfg[key] = value
+    return cfg
+
+
 @dataclass
 class Battery:
     name: str
@@ -31,14 +65,6 @@ _LOCAL_TLS = ssl.create_default_context()
 _LOCAL_TLS.check_hostname = False
 _LOCAL_TLS.verify_mode = ssl.CERT_NONE
 
-# Short names shown in the taskbar; anything not listed uses GG's display name.
-SHORT_NAMES = {
-    "sensei_rival_pro": "Sensei",
-    "arctis_nova_pro_omni_tx": "Arctis",
-}
-# Device types to show (GG's deviceTypeName).
-STEELSERIES_TYPES = {"Mouse", "Headset", "Keyboard"}
-
 
 def _engine_get(address: str, path: str) -> dict:
     # http.client rather than urllib: the engine resets some urllib requests.
@@ -54,7 +80,9 @@ def _engine_get(address: str, path: str) -> dict:
         conn.close()
 
 
-def read_steelseries() -> list[Battery]:
+def read_steelseries(cfg: dict) -> list[Battery]:
+    # cfg: config["steelseries"]. short_names maps GG device names to labels; anything not listed uses GG's display name.
+    types, short_names, hide = set(cfg["types"]), cfg["short_names"], set(cfg["hide"])
     try:
         address = json.loads(CORE_PROPS.read_text())["encryptedAddress"]
         devices = _engine_get(address, "/devices")["devices"]
@@ -65,7 +93,7 @@ def read_steelseries() -> list[Battery]:
     for dev in devices:
         if not dev.get("connected") or "batteryLevels" not in (dev.get("genericDevicePropertiesStatus") or []):
             continue
-        if dev.get("deviceTypeName") not in STEELSERIES_TYPES:
+        if dev.get("deviceTypeName") not in types or dev["name"] in hide:
             continue
         query = urllib.parse.urlencode({"device": dev["name"], "loadoutId": "virtualLoadout"})
         try:
@@ -74,7 +102,7 @@ def read_steelseries() -> list[Battery]:
         except Exception:
             continue
 
-        name = SHORT_NAMES.get(dev["name"], dev.get("display_name") or dev["name"])
+        name = short_names.get(dev["name"], dev.get("display_name") or dev["name"])
         known = levels.get("primaryStatusKnown", levels.get("statusKnown", True))
         percent = levels.get("percent")
         if percent is None and "level" in levels and levels.get("numLevels"):
@@ -96,7 +124,6 @@ def read_steelseries() -> list[Battery]:
 # ATK / VXE (Compx "8k dongle"), protocol from libatk-rs
 # ---------------------------------------------------------------------------
 
-ATK_DONGLES = [(0x373B, 0x11D9)]  # add other (VID, PID) pairs if you get another receiver
 ATK_USAGE_PAGE = 0xFF02
 _REPORT_ID = 0x08
 _CMD_BATTERY = 0x04
@@ -122,11 +149,14 @@ def _atk_request(h, cmd: int, timeout: float = 0.6) -> list[int] | None:
 _atk_last: dict[tuple[int, int], Battery] = {}
 
 
-def read_atk() -> list[Battery]:
+def read_atk(cfg: dict) -> list[Battery]:
+    # cfg: config["atk"]; dongles is a list of ["VID", "PID"] hex strings.
     import hid
 
+    name = cfg["name"]
     out: list[Battery] = []
-    for vid, pid in ATK_DONGLES:
+    for vid_s, pid_s in cfg["dongles"]:
+        vid, pid = int(vid_s, 16), int(pid_s, 16)
         paths = [d["path"] for d in hid.enumerate(vid, pid) if d["usage_page"] == ATK_USAGE_PAGE]
         if not paths:
             continue
@@ -140,24 +170,30 @@ def read_atk() -> list[Battery]:
             if batt is None:
                 last = _atk_last.get((vid, pid))
                 if last:
-                    out.append(Battery("ATK", last.percent, False, "ATK mouse\n(asleep: last known level)", stale=True))
+                    out.append(Battery(name, last.percent, False, "ATK mouse\n(asleep: last known level)", stale=True))
                 else:
-                    out.append(Battery("ATK", None, detail="ATK mouse: asleep or off"))
+                    out.append(Battery(name, None, detail="ATK mouse: asleep or off"))
                 continue
             # data[0] = battery %, data[1] = charging flag (data length is 2)
             level, charge = batt[6], batt[7]
-            b = Battery("ATK", min(level, 100), charging=bool(charge), detail="ATK mouse")
+            b = Battery(name, min(level, 100), charging=bool(charge), detail="ATK mouse")
             _atk_last[(vid, pid)] = b
             out.append(b)
         except OSError:
-            out.append(Battery("ATK", None, detail="ATK dongle busy (is the web hub open?)"))
+            out.append(Battery(name, None, detail="ATK dongle busy (is the web hub open?)"))
         finally:
             h.close()
     return out
 
 
-def read_all() -> list[Battery]:
-    return read_steelseries() + read_atk()
+def read_all(config: dict | None = None) -> list[Battery]:
+    config = config or load_config()
+    out: list[Battery] = []
+    if config["steelseries"]["enabled"]:
+        out += read_steelseries(config["steelseries"])
+    if config["atk"]["enabled"]:
+        out += read_atk(config["atk"])
+    return out
 
 
 if __name__ == "__main__":

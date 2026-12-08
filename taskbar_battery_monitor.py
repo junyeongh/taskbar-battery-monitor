@@ -1,4 +1,7 @@
-"""Shows mouse/headset/keyboard battery levels in the Windows 11 taskbar (Deskband11Lib + PySide6)."""
+"""Shows mouse/headset/keyboard battery levels in the Windows 11 taskbar (Deskband11Lib + PySide6).
+
+Settings live in config.json next to this file; saved changes are applied without a restart.
+"""
 
 from __future__ import annotations
 
@@ -6,19 +9,14 @@ import sys
 import threading
 import winreg
 
-from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QObject, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 
 from deskband11lib import TaskbarContentHostOptions, TaskbarContentPlacement
 from deskband11lib.qt import QtTaskbarWidgetController
 
-from battery_sources import Battery, read_all
-
-POLL_SECONDS = 60
-LOW_PERCENT = 20
-SHOW_NAMES = False
-MAX_ITEMS = 4
+from battery_sources import CONFIG_PATH, Battery, load_config, read_all
 
 # Segoe Fluent Icons glyphs (built into Windows 11)
 ICON_FONT = "Segoe Fluent Icons"
@@ -36,30 +34,43 @@ def light_taskbar() -> bool:
 
 
 class Poller(QObject):
-    """Reads batteries on a worker thread so HID/HTTP waits never block the UI."""
+    """Reads batteries on a worker thread so HID/HTTP waits never block the UI.
+
+    `config` is replaced as a whole on reload (never mutated), so the worker thread always sees a complete dict.
+    """
 
     updated = Signal(list)
 
-    def __init__(self) -> None:
+    def __init__(self, config: dict) -> None:
         super().__init__()
+        self.config = config
         self.latest: list[Battery] = []
-        self._busy = threading.Lock()
+        self._lock = threading.Lock()
+        self._running = False
+        self._again = False  # a poll was requested while one was running (e.g. after a config reload)
         self.updated.connect(self._store)
 
     def _store(self, items: list[Battery]) -> None:
         self.latest = items
 
     def poll(self) -> None:
-        if not self._busy.acquire(blocking=False):
-            return
+        with self._lock:
+            if self._running:
+                self._again = True
+                return
+            self._running = True
 
         def run() -> None:
-            try:
-                self.updated.emit(read_all())
-            except Exception as e:
-                print("poll failed:", e, file=sys.stderr)
-            finally:
-                self._busy.release()
+            while True:
+                try:
+                    self.updated.emit(read_all(self.config))
+                except Exception as e:
+                    print("poll failed:", e, file=sys.stderr)
+                with self._lock:
+                    if not self._again:
+                        self._running = False
+                        return
+                    self._again = False
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -74,9 +85,14 @@ class BatteryWidget(QWidget):
         self._hover_item: Battery | None = None
         self._hover_timer = QTimer(self, singleShot=True, interval=500)
         self._hover_timer.timeout.connect(self._show_tooltip)
+        self.poller = poller
         self.items: list[Battery] = poller.latest
         self.item_rects: list[tuple[QRect, Battery]] = []
         poller.updated.connect(self.set_items)
+
+    @property
+    def config(self) -> dict:
+        return self.poller.config
 
     def set_items(self, items: list[Battery]) -> None:
         self.items = items
@@ -124,6 +140,8 @@ class BatteryWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         fg = QColor(0, 0, 0) if light_taskbar() else QColor(255, 255, 255)
+        low_pct = self.config["low_percent"]
+        show_names = self.config["show_names"]
         icon_font, text_font = QFont(ICON_FONT, ICON_PT), QFont("Segoe UI", TEXT_PT)
         icon_fm, text_fm = QFontMetrics(icon_font), QFontMetrics(text_font)
         h = self.height()
@@ -131,15 +149,15 @@ class BatteryWidget(QWidget):
         # Lay out from the right edge (next to the tray) towards the left.
         self.item_rects = []
         x = self.width() - RIGHT_PAD
-        for b in reversed(self.items[:MAX_ITEMS]):
+        for b in reversed(self.items[: self.config["max_items"]]):
             icon = ICONS.get(b.kind, ICONS["Mouse"])
-            text = self.label(b, SHOW_NAMES)
+            text = self.label(b, show_names)
             iw, tw = icon_fm.horizontalAdvance(icon), text_fm.horizontalAdvance(text)
             left = x - (iw + ICON_GAP + tw)
             if left < 0:
                 break
 
-            low = b.percent is not None and b.percent <= LOW_PERCENT
+            low = b.percent is not None and b.percent <= low_pct
             color = QColor(232, 72, 85) if low else (QColor(108, 203, 95) if b.charging else QColor(fg))
             if b.stale or b.percent is None:
                 color.setAlphaF(0.5)
@@ -154,26 +172,91 @@ class BatteryWidget(QWidget):
             x = left - ITEM_GAP
 
 
-def main() -> None:
-    app = QApplication(sys.argv)
-    poller = Poller()
-
-    item_width = 110 if SHOW_NAMES else 64
-    options = TaskbarContentHostOptions(
-        preferred_width=item_width * MAX_ITEMS,
+def host_options(config: dict) -> TaskbarContentHostOptions:
+    item_width = 110 if config["show_names"] else 64
+    return TaskbarContentHostOptions(
+        preferred_width=item_width * config["max_items"],
         preferred_height=48,
         placement=TaskbarContentPlacement.BEFORE_NOTIFICATION_AREA,
     )
-    controller = QtTaskbarWidgetController(lambda: BatteryWidget(poller), options)
-    controller.attach_failed.connect(lambda e: print("attach failed:", e, file=sys.stderr))
-    controller.error.connect(lambda e: print("error:", e, file=sys.stderr))
-    controller.start()
 
-    timer = QTimer()
-    timer.timeout.connect(poller.poll)
-    timer.start(POLL_SECONDS * 1000)
-    poller.poll()
-    sys.exit(app.exec())
+
+class App(QObject):
+    """Owns the poller, the taskbar controller and the config.json watcher (hot reload)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        config = load_config()
+        self.poller = Poller(config)
+        self.controller: QtTaskbarWidgetController | None = None
+        self._start_controller()
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poller.poll)
+        self.timer.start(int(config["poll_seconds"] * 1000))
+        self.poller.poll()
+
+        # Editors often save by replacing the file, which drops it from the watcher, so the folder is watched too
+        # and the file is re-added after every change. Saves arrive as bursts of events, hence the debounce.
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.addPath(str(CONFIG_PATH.parent))
+        self._watch_file()
+        self.watcher.fileChanged.connect(self._schedule_reload)
+        self.watcher.directoryChanged.connect(self._schedule_reload)
+        self._reload_timer = QTimer(self, singleShot=True, interval=300)
+        self._reload_timer.timeout.connect(self.reload)
+        self._last_text = self._read_text()
+
+    def _watch_file(self) -> None:
+        if CONFIG_PATH.exists() and str(CONFIG_PATH) not in self.watcher.files():
+            self.watcher.addPath(str(CONFIG_PATH))
+
+    @staticmethod
+    def _read_text() -> str | None:
+        try:
+            return CONFIG_PATH.read_text(encoding="utf-8")
+        except OSError:
+            return None
+
+    def _schedule_reload(self, *_args) -> None:
+        self._reload_timer.start()
+
+    def _start_controller(self) -> None:
+        self.controller = QtTaskbarWidgetController(lambda: BatteryWidget(self.poller), host_options(self.poller.config))
+        self.controller.attach_failed.connect(lambda e: print("attach failed:", e, file=sys.stderr))
+        self.controller.error.connect(lambda e: print("error:", e, file=sys.stderr))
+        self.controller.start()
+
+    def reload(self) -> None:
+        self._watch_file()
+        text = self._read_text()
+        if text is None or text == self._last_text:
+            return
+        try:
+            new = load_config(strict=True)
+        except (OSError, ValueError) as e:
+            print("config.json not applied (keeping current settings):", e, file=sys.stderr, flush=True)
+            return
+        self._last_text = text
+        old, self.poller.config = self.poller.config, new
+        print("config.json reloaded", file=sys.stderr, flush=True)
+
+        if new["poll_seconds"] != old["poll_seconds"]:
+            self.timer.start(int(new["poll_seconds"] * 1000))
+        # The slot width is fixed when the widget attaches, so a width change re-creates the taskbar widget.
+        if host_options(new).preferred_width != host_options(old).preferred_width:
+            self.controller.stop()
+            self._start_controller()
+        self.poller.poll()  # re-read devices now (types, names, hide, enabled may have changed)
+        widget = self.controller.widget
+        if widget is not None:
+            widget.update()
+
+
+def main() -> None:
+    qt_app = QApplication(sys.argv)
+    app = App()  # noqa: F841 (kept alive for the event loop)
+    sys.exit(qt_app.exec())
 
 
 if __name__ == "__main__":
