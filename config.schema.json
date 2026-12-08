@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "config.schema.json",
   "title": "Taskbar Battery Monitor config",
-  "description": "Settings for taskbar_battery_monitor.py. Saved changes are applied without restarting the widget.",
+  "description": "Settings for the taskbar_battery_monitor package. Saved changes are applied without restarting the widget.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
