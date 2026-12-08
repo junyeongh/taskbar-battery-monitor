@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "config.schema.json",
+  "title": "Taskbar Battery Monitor config",
+  "description": "Settings for taskbar_battery_monitor.py. Saved changes are applied without restarting the widget.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "general": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "poll_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 60,
+          "description": "Seconds between battery checks."
+        },
+        "low_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 20,
+          "description": "At or below this level the item turns red."
+        },
+        "show_names": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show the device name next to the percentage in the taskbar (otherwise only on hover)."
+        }
+      }
+    },
+    "devices": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Devices that can be read. Which ones appear, and in what order, is set by display.devices.",
+      "properties": {
+        "steelseries": {
+          "type": "array",
+          "description": "Devices read through SteelSeries GG (GG must be running).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "GG's internal device name, e.g. sensei_rival_pro (listed by the engine's /devices endpoint).",
+                "examples": ["sensei_rival_pro", "arctis_nova_pro_omni_tx"]
+              },
+              "display_name": {
+                "type": "string",
+                "description": "Short name for the taskbar and tooltip. Defaults to GG's product name."
+              },
+              "type": { "$ref": "#/$defs/deviceType" }
+            }
+          }
+        },
+        "hid": {
+          "type": "array",
+          "description": "Devices read directly from their USB wireless receiver.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "dongle"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Your own id for this device, used in display.devices."
+              },
+              "display_name": {
+                "type": "string",
+                "description": "Name shown in the tooltip (and the taskbar when show_names is on). Defaults to name."
+              },
+              "type": { "$ref": "#/$defs/deviceType" },
+              "protocol": {
+                "type": "string",
+                "enum": ["atk"],
+                "default": "atk",
+                "description": "How to talk to the receiver. atk: ATK / VXE mice on Compx receivers."
+              },
+              "dongle": {
+                "type": "array",
+                "description": "Receiver USB vendor and product ID as hex strings: [VID, PID].",
+                "prefixItems": [
+                  { "$ref": "#/$defs/hexId", "description": "Vendor ID (VID)" },
+                  { "$ref": "#/$defs/hexId", "description": "Product ID (PID)" }
+                ],
+                "minItems": 2,
+                "maxItems": 2,
+                "examples": [["0x373B", "0x11D9"]]
+              }
+            }
+          }
+        }
+      }
+    },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_items": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 4,
+          "description": "How many items fit in the taskbar slot (sets the widget width)."
+        },
+        "devices": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Device names to show, left to right. Empty shows every configured device."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "deviceType": {
+      "description": "Picks the icon. Case does not matter. SteelSeries devices fall back to GG's device type.",
+      "anyOf": [
+        { "enum": ["Mouse", "Headset", "Keyboard"] },
+        { "type": "string", "pattern": "^(?i:mouse|headset|keyboard)$" }
+      ]
+    },
+    "hexId": { "type": "string", "pattern": "^0[xX][0-9A-Fa-f]{1,4}$" }
+  }
+}

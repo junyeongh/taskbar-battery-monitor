@@ -1,20 +1,21 @@
 {
-  "poll_seconds": 60,
-  "low_percent": 20,
-  "show_names": false,
-  "max_items": 4,
-  "steelseries": {
-    "enabled": true,
-    "types": ["Mouse", "Headset", "Keyboard"],
-    "short_names": {
-      "sensei_rival_pro": "Sensei",
-      "arctis_nova_pro_omni_tx": "Arctis"
-    },
-    "hide": []
+  "$schema": "./config.schema.json",
+  "general": {
+    "poll_seconds": 60,
+    "low_percent": 20,
+    "show_names": false
   },
-  "atk": {
-    "enabled": true,
-    "name": "ATK",
-    "dongles": [["0x373B", "0x11D9"]]
+  "devices": {
+    "steelseries": [
+      { "type": "Mouse", "name": "sensei_rival_pro", "display_name": "Sensei" },
+      { "type": "Headset", "name": "arctis_nova_pro_omni_tx", "display_name": "Arctis" }
+    ],
+    "hid": [
+      { "type": "Mouse", "name": "atk_x1", "display_name": "ATK X1", "protocol": "atk", "dongle": ["0x373B", "0x11D9"] }
+    ]
+  },
+  "display": {
+    "max_items": 4,
+    "devices": ["arctis_nova_pro_omni_tx", "sensei_rival_pro", "atk_x1"]
   }
 }

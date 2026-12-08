@@ -1,4 +1,4 @@
-"""Battery readers for SteelSeries (via the local GG engine) and ATK / Compx 8K dongles (via HID)."""
+"""Battery readers for SteelSeries (via the local GG engine) and HID-dongle mice such as ATK / Compx 8K."""
 
 from __future__ import annotations
 
@@ -13,12 +13,10 @@ from pathlib import Path
 
 CONFIG_PATH = Path(__file__).with_name("config.json")
 DEFAULT_CONFIG = {
-    "poll_seconds": 60,
-    "low_percent": 20,
-    "show_names": False,
-    "max_items": 4,
-    "steelseries": {"enabled": True, "types": ["Mouse", "Headset", "Keyboard"], "short_names": {}, "hide": []},
-    "atk": {"enabled": True, "name": "ATK", "dongles": [["0x373B", "0x11D9"]]},
+    "general": {"poll_seconds": 60, "low_percent": 20, "show_names": False},
+    "devices": {"steelseries": [], "hid": []},
+    # display.devices: names to show, in left-to-right order. Omit it (or leave it empty) to show every configured device.
+    "display": {"max_items": 4, "devices": []},
 }
 
 
@@ -33,26 +31,40 @@ def load_config(strict: bool = False) -> dict:
         user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         if not isinstance(user, dict):
             raise ValueError("config.json must contain a JSON object")
+        for key, value in user.items():
+            if isinstance(cfg.get(key), dict):
+                if not isinstance(value, dict):
+                    raise ValueError(f'"{key}" must be an object')
+                cfg[key].update(value)
+            else:
+                cfg[key] = value
+        for group in ("steelseries", "hid"):
+            for dev in cfg["devices"].get(group) or []:
+                if not isinstance(dev, dict) or not dev.get("name"):
+                    raise ValueError(f'every devices.{group} entry needs a "name"')
+                if group == "hid" and len(dev.get("dongle") or []) != 2:
+                    raise ValueError(f'devices.hid "{dev["name"]}" needs "dongle": ["VID", "PID"]')
     except (OSError, ValueError):
         if strict:
             raise
-        return cfg
-    for key, value in user.items():
-        if isinstance(value, dict) and isinstance(cfg.get(key), dict):
-            cfg[key].update(value)
-        else:
-            cfg[key] = value
+        return json.loads(json.dumps(DEFAULT_CONFIG))
     return cfg
+
+
+def device_type(value: str | None) -> str:
+    """Normalises "mouse" / "MOUSE" etc. to the icon names Mouse / Headset / Keyboard."""
+    return (value or "Mouse").strip().capitalize()
 
 
 @dataclass
 class Battery:
-    name: str
+    name: str  # display name
     percent: int | None  # None = unknown / device asleep
     charging: bool = False
     detail: str = ""  # tooltip text
     stale: bool = False  # device asleep; percent is the last known value
     kind: str = "Mouse"  # Mouse / Headset / Keyboard, picks the icon
+    id: str = ""  # config "name", used for display ordering
 
 
 # ---------------------------------------------------------------------------
@@ -80,9 +92,11 @@ def _engine_get(address: str, path: str) -> dict:
         conn.close()
 
 
-def read_steelseries(cfg: dict) -> list[Battery]:
-    # cfg: config["steelseries"]. short_names maps GG device names to labels; anything not listed uses GG's display name.
-    types, short_names, hide = set(cfg["types"]), cfg["short_names"], set(cfg["hide"])
+def read_steelseries(entries: list[dict]) -> list[Battery]:
+    # entries: config devices.steelseries; "name" is GG's device name (see /devices), only these are read.
+    wanted = {e["name"]: e for e in entries}
+    if not wanted:
+        return []
     try:
         address = json.loads(CORE_PROPS.read_text())["encryptedAddress"]
         devices = _engine_get(address, "/devices")["devices"]
@@ -93,7 +107,8 @@ def read_steelseries(cfg: dict) -> list[Battery]:
     for dev in devices:
         if not dev.get("connected") or "batteryLevels" not in (dev.get("genericDevicePropertiesStatus") or []):
             continue
-        if dev.get("deviceTypeName") not in types or dev["name"] in hide:
+        entry = wanted.get(dev["name"])
+        if entry is None:
             continue
         query = urllib.parse.urlencode({"device": dev["name"], "loadoutId": "virtualLoadout"})
         try:
@@ -102,7 +117,7 @@ def read_steelseries(cfg: dict) -> list[Battery]:
         except Exception:
             continue
 
-        name = short_names.get(dev["name"], dev.get("display_name") or dev["name"])
+        name = entry.get("display_name") or dev.get("display_name") or dev["name"]
         known = levels.get("primaryStatusKnown", levels.get("statusKnown", True))
         percent = levels.get("percent")
         if percent is None and "level" in levels and levels.get("numLevels"):
@@ -116,12 +131,12 @@ def read_steelseries(cfg: dict) -> list[Battery]:
         if not known:
             detail += "\n(asleep: last known level)"
         out.append(Battery(name, percent, bool(levels.get("charging")), detail, stale=not known,
-                           kind=dev.get("deviceTypeName", "Mouse")))
+                           kind=device_type(entry.get("type") or dev.get("deviceTypeName")), id=dev["name"]))
     return out
 
 
 # ---------------------------------------------------------------------------
-# ATK / VXE (Compx "8k dongle"), protocol from libatk-rs
+# HID dongles. protocol "atk": ATK / VXE (Compx "8k dongle"), from libatk-rs
 # ---------------------------------------------------------------------------
 
 ATK_USAGE_PAGE = 0xFF02
@@ -146,54 +161,69 @@ def _atk_request(h, cmd: int, timeout: float = 0.6) -> list[int] | None:
     return None
 
 
-_atk_last: dict[tuple[int, int], Battery] = {}
+_atk_last: dict[str, Battery] = {}
 
 
-def read_atk(cfg: dict) -> list[Battery]:
-    # cfg: config["atk"]; dongles is a list of ["VID", "PID"] hex strings.
+def _read_atk(entry: dict) -> Battery | None:
     import hid
 
-    name = cfg["name"]
+    key, name, kind = entry["name"], entry.get("display_name") or entry["name"], device_type(entry.get("type"))
+    vid, pid = (int(v, 16) for v in entry["dongle"])
+    paths = [d["path"] for d in hid.enumerate(vid, pid) if d["usage_page"] == ATK_USAGE_PAGE]
+    if not paths:
+        return None  # dongle not plugged in
+    h = hid.device()
+    try:
+        h.open_path(paths[0])
+        h.set_nonblocking(True)
+        # raw layout: [0]=report id, [1]=cmd, [2]=status, [3:5]=address, [5]=data length, [6:]=data
+        # The dongle answers itself; the battery query only gets a reply while the mouse is awake.
+        batt = _atk_request(h, _CMD_BATTERY)
+        if batt is None:
+            last = _atk_last.get(key)
+            if last:
+                return Battery(name, last.percent, False, f"{name}\n(asleep: last known level)", stale=True, kind=kind, id=key)
+            return Battery(name, None, detail=f"{name}: asleep or off", kind=kind, id=key)
+        # data[0] = battery %, data[1] = charging flag (data length is 2)
+        level, charge = batt[6], batt[7]
+        b = Battery(name, min(level, 100), charging=bool(charge), detail=name, kind=kind, id=key)
+        _atk_last[key] = b
+        return b
+    except OSError:
+        return Battery(name, None, detail=f"{name}: dongle busy (is the web hub open?)", kind=kind, id=key)
+    finally:
+        h.close()
+
+
+HID_PROTOCOLS = {"atk": _read_atk}
+
+
+def read_hid(entries: list[dict]) -> list[Battery]:
+    # entries: config devices.hid; each has "dongle": ["VID", "PID"] and "protocol" (default "atk").
     out: list[Battery] = []
-    for vid_s, pid_s in cfg["dongles"]:
-        vid, pid = int(vid_s, 16), int(pid_s, 16)
-        paths = [d["path"] for d in hid.enumerate(vid, pid) if d["usage_page"] == ATK_USAGE_PAGE]
-        if not paths:
+    for entry in entries:
+        reader = HID_PROTOCOLS.get(entry.get("protocol", "atk"))
+        if reader is None:
             continue
-        h = hid.device()
-        try:
-            h.open_path(paths[0])
-            h.set_nonblocking(True)
-            # raw layout: [0]=report id, [1]=cmd, [2]=status, [3:5]=address, [5]=data length, [6:]=data
-            # The dongle answers itself; the battery query only gets a reply while the mouse is awake.
-            batt = _atk_request(h, _CMD_BATTERY)
-            if batt is None:
-                last = _atk_last.get((vid, pid))
-                if last:
-                    out.append(Battery(name, last.percent, False, "ATK mouse\n(asleep: last known level)", stale=True))
-                else:
-                    out.append(Battery(name, None, detail="ATK mouse: asleep or off"))
-                continue
-            # data[0] = battery %, data[1] = charging flag (data length is 2)
-            level, charge = batt[6], batt[7]
-            b = Battery(name, min(level, 100), charging=bool(charge), detail="ATK mouse")
-            _atk_last[(vid, pid)] = b
+        b = reader(entry)
+        if b is not None:
             out.append(b)
-        except OSError:
-            out.append(Battery(name, None, detail="ATK dongle busy (is the web hub open?)"))
-        finally:
-            h.close()
     return out
 
 
 def read_all(config: dict | None = None) -> list[Battery]:
+    """Reads only the devices listed in display.devices (all configured devices if that list is empty), in that order."""
     config = config or load_config()
-    out: list[Battery] = []
-    if config["steelseries"]["enabled"]:
-        out += read_steelseries(config["steelseries"])
-    if config["atk"]["enabled"]:
-        out += read_atk(config["atk"])
-    return out
+    devices, order = config["devices"], config["display"].get("devices") or []
+    show = set(order)
+
+    def pick(entries: list[dict] | None) -> list[dict]:
+        return [e for e in entries or [] if not show or e["name"] in show]
+
+    found = read_steelseries(pick(devices.get("steelseries"))) + read_hid(pick(devices.get("hid")))
+    if order:
+        found.sort(key=lambda b: order.index(b.id))
+    return found
 
 
 if __name__ == "__main__":

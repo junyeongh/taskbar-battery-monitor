@@ -140,8 +140,8 @@ class BatteryWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         fg = QColor(0, 0, 0) if light_taskbar() else QColor(255, 255, 255)
-        low_pct = self.config["low_percent"]
-        show_names = self.config["show_names"]
+        low_pct = self.config["general"]["low_percent"]
+        show_names = self.config["general"]["show_names"]
         icon_font, text_font = QFont(ICON_FONT, ICON_PT), QFont("Segoe UI", TEXT_PT)
         icon_fm, text_fm = QFontMetrics(icon_font), QFontMetrics(text_font)
         h = self.height()
@@ -149,7 +149,7 @@ class BatteryWidget(QWidget):
         # Lay out from the right edge (next to the tray) towards the left.
         self.item_rects = []
         x = self.width() - RIGHT_PAD
-        for b in reversed(self.items[: self.config["max_items"]]):
+        for b in reversed(self.items[: self.config["display"]["max_items"]]):
             icon = ICONS.get(b.kind, ICONS["Mouse"])
             text = self.label(b, show_names)
             iw, tw = icon_fm.horizontalAdvance(icon), text_fm.horizontalAdvance(text)
@@ -173,9 +173,9 @@ class BatteryWidget(QWidget):
 
 
 def host_options(config: dict) -> TaskbarContentHostOptions:
-    item_width = 110 if config["show_names"] else 64
+    item_width = 110 if config["general"]["show_names"] else 64
     return TaskbarContentHostOptions(
-        preferred_width=item_width * config["max_items"],
+        preferred_width=item_width * config["display"]["max_items"],
         preferred_height=48,
         placement=TaskbarContentPlacement.BEFORE_NOTIFICATION_AREA,
     )
@@ -193,7 +193,7 @@ class App(QObject):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poller.poll)
-        self.timer.start(int(config["poll_seconds"] * 1000))
+        self.timer.start(int(config["general"]["poll_seconds"] * 1000))
         self.poller.poll()
 
         # Editors often save by replacing the file, which drops it from the watcher, so the folder is watched too
@@ -241,13 +241,13 @@ class App(QObject):
         old, self.poller.config = self.poller.config, new
         print("config.json reloaded", file=sys.stderr, flush=True)
 
-        if new["poll_seconds"] != old["poll_seconds"]:
-            self.timer.start(int(new["poll_seconds"] * 1000))
+        if new["general"]["poll_seconds"] != old["general"]["poll_seconds"]:
+            self.timer.start(int(new["general"]["poll_seconds"] * 1000))
         # The slot width is fixed when the widget attaches, so a width change re-creates the taskbar widget.
         if host_options(new).preferred_width != host_options(old).preferred_width:
             self.controller.stop()
             self._start_controller()
-        self.poller.poll()  # re-read devices now (types, names, hide, enabled may have changed)
+        self.poller.poll()  # re-read devices now (device list, names or display order may have changed)
         widget = self.controller.widget
         if widget is not None:
             widget.update()
