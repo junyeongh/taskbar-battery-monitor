@@ -28,6 +28,11 @@
           "type": "boolean",
           "default": false,
           "description": "Show the device name next to the percentage in the taskbar (otherwise only on hover)."
+        },
+        "pause_in_fullscreen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Skip battery checks while a game, video or presentation runs full screen; refresh as soon as it ends."
         }
       }
     },

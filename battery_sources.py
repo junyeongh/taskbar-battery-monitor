@@ -13,7 +13,7 @@ from pathlib import Path
 
 CONFIG_PATH = Path(__file__).with_name("config.json")
 DEFAULT_CONFIG = {
-    "general": {"poll_seconds": 60, "low_percent": 20, "show_names": False},
+    "general": {"poll_seconds": 60, "low_percent": 20, "show_names": False, "pause_in_fullscreen": True},
     "devices": {"steelseries": [], "hid": []},
     # display.devices: names to show, in left-to-right order. Omit it (or leave it empty) to show every configured device.
     "display": {"max_items": 4, "devices": []},

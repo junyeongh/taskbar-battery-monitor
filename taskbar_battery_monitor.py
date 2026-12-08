@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import ctypes
 import winreg
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QPointF, QRect, Qt, QTimer, QUrl, Signal
@@ -24,6 +25,22 @@ ICONS = {"Mouse": "", "Headset": "", "Keyboard": ""}
 ICON_PT, TEXT_PT = 11, 9
 ICON_GAP, ITEM_GAP, RIGHT_PAD = 5, 14, 4
 KEBAB_W = 20  # menu button at the right edge
+
+
+# SHQueryUserNotificationState results that mean something is running full screen:
+# QUNS_BUSY (full-screen app), QUNS_RUNNING_D3D_FULL_SCREEN (exclusive full-screen game),
+# QUNS_PRESENTATION_MODE, QUNS_APP (full-screen Store app).
+_FULLSCREEN_STATES = {2, 3, 4, 7}
+
+
+def fullscreen_active() -> bool:
+    state = ctypes.c_int(0)
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:  # S_OK
+            return False
+    except OSError:
+        return False
+    return state.value in _FULLSCREEN_STATES
 
 
 def light_taskbar() -> bool:
@@ -243,9 +260,14 @@ class App(QObject):
         self._start_controller()
 
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.poller.poll)
+        self.timer.timeout.connect(self._tick)
         self.timer.start(int(config["general"]["poll_seconds"] * 1000))
         self.poller.poll()
+
+        # While something runs full screen the scheduled polls are skipped; this cheap check notices when it ends
+        # so the levels are refreshed right away instead of at the next scheduled poll.
+        self._resume_timer = QTimer(self, interval=2000)
+        self._resume_timer.timeout.connect(self._check_resume)
 
         # Editors often save by replacing the file, which drops it from the watcher, so the folder is watched too
         # and the file is re-added after every change. Saves arrive as bursts of events, hence the debounce.
@@ -257,6 +279,18 @@ class App(QObject):
         self._reload_timer = QTimer(self, singleShot=True, interval=300)
         self._reload_timer.timeout.connect(self.reload)
         self._last_text = self._read_text()
+
+    def _tick(self) -> None:
+        if self.poller.config["general"]["pause_in_fullscreen"] and fullscreen_active():
+            if not self._resume_timer.isActive():
+                self._resume_timer.start()
+            return
+        self.poller.poll()
+
+    def _check_resume(self) -> None:
+        if not (self.poller.config["general"]["pause_in_fullscreen"] and fullscreen_active()):
+            self._resume_timer.stop()
+            self.poller.poll()
 
     def _watch_file(self) -> None:
         if CONFIG_PATH.exists() and str(CONFIG_PATH) not in self.watcher.files():
@@ -297,6 +331,7 @@ class App(QObject):
     def quit(self) -> None:
         # Stop the host first so the taskbar gets its original layout back, then end the event loop.
         self.timer.stop()
+        self._resume_timer.stop()
         self.controller.stop()
         QApplication.quit()
 

@@ -3,7 +3,8 @@
   "general": {
     "poll_seconds": 5,
     "low_percent": 20,
-    "show_names": true
+    "show_names": true,
+    "pause_in_fullscreen": true
   },
   "devices": {
     "steelseries": [
