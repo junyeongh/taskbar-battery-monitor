@@ -1,0 +1,13 @@
+[project]
+name = "taskbar-battery-monitor"
+version = "0.1.0"
+description = "Mouse/headset battery levels in the Windows 11 taskbar (Deskband11Lib)"
+requires-python = ">=3.12"
+dependencies = [
+    "deskband11lib>=1.6.1",
+    "pyside6-essentials>=6.12",
+    "hidapi>=0.16",
+]
+
+[tool.uv]
+package = false
