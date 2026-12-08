@@ -5,19 +5,70 @@ Settings live in config.json next to this file; saved changes are applied withou
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
-import ctypes
 import winreg
+from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QPointF, QRect, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QPainter
+from PySide6.QtCore import (
+    QFileSystemWatcher,
+    QObject,
+    QPoint,
+    QPointF,
+    QRect,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QDesktopServices,
+    QFont,
+    QFontMetrics,
+    QPainter,
+)
 from PySide6.QtWidgets import QApplication, QMenu, QToolTip, QWidget
 
 from deskband11lib import TaskbarContentHostOptions, TaskbarContentPlacement
 from deskband11lib.qt import QtTaskbarWidgetController
 
 from battery_sources import CONFIG_PATH, Battery, load_config, read_all
+
+# "Start with Windows": a per-user Run entry (no admin rights needed), visible in Task Manager > Startup apps.
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_VALUE = "TaskbarBatteryMonitor"
+
+
+def autostart_command() -> str:
+    """Starts this script with the same environment's pythonw.exe (no console window)."""
+    exe = Path(sys.executable)
+    pythonw = exe.with_name("pythonw.exe")
+    return f'"{pythonw if pythonw.exists() else exe}" "{Path(__file__).resolve()}"'
+
+
+def autostart_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
+            return bool(winreg.QueryValueEx(k, _RUN_VALUE)[0])
+    except OSError:
+        return False
+
+
+def set_autostart(enabled: bool) -> None:
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE
+    ) as k:
+        if enabled:
+            winreg.SetValueEx(k, _RUN_VALUE, 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(k, _RUN_VALUE)
+            except FileNotFoundError:
+                pass
+
 
 # Segoe Fluent Icons glyphs (built into Windows 11)
 ICON_FONT = "Segoe Fluent Icons"
@@ -36,7 +87,9 @@ _FULLSCREEN_STATES = {2, 3, 4, 7}
 def fullscreen_active() -> bool:
     state = ctypes.c_int(0)
     try:
-        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:  # S_OK
+        if (
+            ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0
+        ):  # S_OK
             return False
     except OSError:
         return False
@@ -45,7 +98,10 @@ def fullscreen_active() -> bool:
 
 def light_taskbar() -> bool:
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as k:
             return winreg.QueryValueEx(k, "SystemUsesLightTheme")[0] == 1
     except OSError:
         return False
@@ -164,7 +220,9 @@ class BatteryWidget(QWidget):
 
     # Kebab (⋮) button at the right edge opens the menu.
     def _kebab_rect(self) -> QRect:
-        return QRect(self.width() - KEBAB_W, (self.height() - KEBAB_W) // 2, KEBAB_W, KEBAB_W)
+        return QRect(
+            self.width() - KEBAB_W, (self.height() - KEBAB_W) // 2, KEBAB_W, KEBAB_W
+        )
 
     def _set_kebab_hover(self, hover: bool) -> None:
         if hover != self._kebab_hover:
@@ -172,12 +230,17 @@ class BatteryWidget(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, e) -> None:
-        if e.button() == Qt.MouseButton.LeftButton and self._kebab_rect().contains(e.position().toPoint()):
+        if e.button() == Qt.MouseButton.LeftButton and self._kebab_rect().contains(
+            e.position().toPoint()
+        ):
             self._hover_timer.stop()
             QToolTip.hideText()
             if self._show_menu is not None:
                 rect = self._kebab_rect()
-                self._show_menu(self.mapToGlobal(rect.topRight()), self.mapToGlobal(rect.bottomRight()))
+                self._show_menu(
+                    self.mapToGlobal(rect.topRight()),
+                    self.mapToGlobal(rect.bottomRight()),
+                )
             self._set_kebab_hover(False)
 
     def _show_tooltip(self) -> None:
@@ -226,7 +289,11 @@ class BatteryWidget(QWidget):
                 break
 
             low = b.percent is not None and b.percent <= low_pct
-            color = QColor(232, 72, 85) if low else (QColor(108, 203, 95) if b.charging else QColor(fg))
+            color = (
+                QColor(232, 72, 85)
+                if low
+                else (QColor(108, 203, 95) if b.charging else QColor(fg))
+            )
             if b.stale or b.percent is None:
                 color.setAlphaF(0.5)
 
@@ -234,9 +301,15 @@ class BatteryWidget(QWidget):
             p.setFont(icon_font)
             p.drawText(QRect(left, 0, iw, h), Qt.AlignmentFlag.AlignCenter, icon)
             p.setFont(text_font)
-            p.drawText(QRect(left + iw + ICON_GAP, 0, tw + 1, h), Qt.AlignmentFlag.AlignVCenter, text)
+            p.drawText(
+                QRect(left + iw + ICON_GAP, 0, tw + 1, h),
+                Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
 
-            self.item_rects.append((QRect(left - ITEM_GAP // 2, 0, iw + ICON_GAP + tw + ITEM_GAP, h), b))
+            self.item_rects.append(
+                (QRect(left - ITEM_GAP // 2, 0, iw + ICON_GAP + tw + ITEM_GAP, h), b)
+            )
             x = left - ITEM_GAP
 
 
@@ -256,8 +329,7 @@ class App(QObject):
         super().__init__()
         config = load_config()
         self.poller = Poller(config)
-        self.controller: QtTaskbarWidgetController | None = None
-        self._start_controller()
+        self.controller = self._start_controller()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -288,7 +360,9 @@ class App(QObject):
         self.poller.poll()
 
     def _check_resume(self) -> None:
-        if not (self.poller.config["general"]["pause_in_fullscreen"] and fullscreen_active()):
+        if not (
+            self.poller.config["general"]["pause_in_fullscreen"] and fullscreen_active()
+        ):
             self._resume_timer.stop()
             self.poller.poll()
 
@@ -306,27 +380,48 @@ class App(QObject):
     def _schedule_reload(self, *_args) -> None:
         self._reload_timer.start()
 
-    def _start_controller(self) -> None:
-        self.controller = QtTaskbarWidgetController(lambda: BatteryWidget(self.poller, self.show_menu),
-                                                    host_options(self.poller.config))
-        self.controller.attach_failed.connect(lambda e: print("attach failed:", e, file=sys.stderr))
-        self.controller.error.connect(lambda e: print("error:", e, file=sys.stderr))
-        self.controller.start()
+    def _start_controller(self) -> QtTaskbarWidgetController:
+        controller = QtTaskbarWidgetController(
+            lambda: BatteryWidget(self.poller, self.show_menu),
+            host_options(self.poller.config),
+        )
+        controller.attach_failed.connect(lambda e: print("attach failed:", e, file=sys.stderr))
+        controller.error.connect(lambda e: print("error:", e, file=sys.stderr))
+        controller.start()
+        return controller
 
     def show_menu(self, top_right: QPoint, bottom_right: QPoint) -> None:
         menu = QMenu()
         menu.addAction("Refresh now", self.poller.poll)
-        menu.addAction("Open config.json", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(CONFIG_PATH))))
+        menu.addAction(
+            "Open config.json",
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(CONFIG_PATH))),
+        )
+        autostart = menu.addAction("Start with Windows")
+        autostart.setCheckable(True)
+        autostart.setChecked(autostart_enabled())
+        autostart.toggled.connect(self._set_autostart)
         menu.addSeparator()
         menu.addAction("Exit", self.quit)
         # Right-aligned with the button; above it on a bottom taskbar, below it on a top one.
         size = menu.sizeHint()
         screen = QApplication.screenAt(top_right) or QApplication.primaryScreen()
         if top_right.y() > screen.geometry().center().y():
-            pos = QPoint(top_right.x() - size.width() + 1, top_right.y() - size.height())
+            pos = QPoint(
+                top_right.x() - size.width() + 1, top_right.y() - size.height()
+            )
         else:
             pos = QPoint(bottom_right.x() - size.width() + 1, bottom_right.y() + 1)
         menu.exec(pos)
+
+    @staticmethod
+    def _set_autostart(enabled: bool) -> None:
+        try:
+            set_autostart(enabled)
+        except OSError as e:
+            print(
+                "could not change Start with Windows:", e, file=sys.stderr, flush=True
+            )
 
     def quit(self) -> None:
         # Stop the host first so the taskbar gets its original layout back, then end the event loop.
@@ -343,7 +438,12 @@ class App(QObject):
         try:
             new = load_config(strict=True)
         except (OSError, ValueError) as e:
-            print("config.json not applied (keeping current settings):", e, file=sys.stderr, flush=True)
+            print(
+                "config.json not applied (keeping current settings):",
+                e,
+                file=sys.stderr,
+                flush=True,
+            )
             return
         self._last_text = text
         old, self.poller.config = self.poller.config, new
@@ -354,7 +454,7 @@ class App(QObject):
         # The slot width is fixed when the widget attaches, so a width change re-creates the taskbar widget.
         if host_options(new).preferred_width != host_options(old).preferred_width:
             self.controller.stop()
-            self._start_controller()
+            self.controller = self._start_controller()
         self.poller.poll()  # re-read devices now (device list, names or display order may have changed)
         widget = self.controller.widget
         if widget is not None:

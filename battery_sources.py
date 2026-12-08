@@ -13,7 +13,12 @@ from pathlib import Path
 
 CONFIG_PATH = Path(__file__).with_name("config.json")
 DEFAULT_CONFIG = {
-    "general": {"poll_seconds": 60, "low_percent": 20, "show_names": False, "pause_in_fullscreen": True},
+    "general": {
+        "poll_seconds": 60,
+        "low_percent": 20,
+        "show_names": False,
+        "pause_in_fullscreen": True,
+    },
     "devices": {"steelseries": [], "hid": []},
     # display.devices: names to show, in left-to-right order. Omit it (or leave it empty) to show every configured device.
     "display": {"max_items": 4, "devices": []},
@@ -43,7 +48,9 @@ def load_config(strict: bool = False) -> dict:
                 if not isinstance(dev, dict) or not dev.get("name"):
                     raise ValueError(f'every devices.{group} entry needs a "name"')
                 if group == "hid" and len(dev.get("dongle") or []) != 2:
-                    raise ValueError(f'devices.hid "{dev["name"]}" needs "dongle": ["VID", "PID"]')
+                    raise ValueError(
+                        f'devices.hid "{dev["name"]}" needs "dongle": ["VID", "PID"]'
+                    )
     except (OSError, ValueError):
         if strict:
             raise
@@ -65,7 +72,9 @@ class Battery:
     stale: bool = False  # device asleep; percent is the last known value
     kind: str = "Mouse"  # Mouse / Headset / Keyboard, picks the icon
     id: str = ""  # config "name", used for display ordering
-    spare: int | None = None  # SteelSeries base-station spare battery, if the device has one
+    spare: int | None = (
+        None  # SteelSeries base-station spare battery, if the device has one
+    )
     spare_charging: bool = False
 
 
@@ -107,19 +116,25 @@ def read_steelseries(entries: list[dict]) -> list[Battery]:
 
     out: list[Battery] = []
     for dev in devices:
-        if not dev.get("connected") or "batteryLevels" not in (dev.get("genericDevicePropertiesStatus") or []):
+        if not dev.get("connected") or "batteryLevels" not in (
+            dev.get("genericDevicePropertiesStatus") or []
+        ):
             continue
         entry = wanted.get(dev["name"])
         if entry is None:
             continue
-        query = urllib.parse.urlencode({"device": dev["name"], "loadoutId": "virtualLoadout"})
+        query = urllib.parse.urlencode(
+            {"device": dev["name"], "loadoutId": "virtualLoadout"}
+        )
         try:
             cfg = _engine_get(address, f"/v2/device/config/loadout?{query}")
             levels = cfg["loadoutConfiguration"]["statuses"]["batteryLevels"]
         except Exception:
             continue
 
-        name = dev.get("display_name") or dev.get("full_name") or dev["name"]  # GG's product name
+        name = (
+            dev.get("display_name") or dev.get("full_name") or dev["name"]
+        )  # GG's product name
         known = levels.get("primaryStatusKnown", levels.get("statusKnown", True))
         percent = levels.get("percent")
         if percent is None and "level" in levels and levels.get("numLevels"):
@@ -127,9 +142,18 @@ def read_steelseries(entries: list[dict]) -> list[Battery]:
         if not known and not percent:
             # e.g. headset switched off and never read: hide it rather than showing 0%.
             continue
-        out.append(Battery(name, percent, bool(levels.get("charging")), stale=not known,
-                           kind=device_type(entry.get("type") or dev.get("deviceTypeName")), id=dev["name"],
-                           spare=levels.get("backupPercent") or None, spare_charging=bool(levels.get("backupCharging"))))
+        out.append(
+            Battery(
+                name,
+                percent,
+                bool(levels.get("charging")),
+                stale=not known,
+                kind=device_type(entry.get("type") or dev.get("deviceTypeName")),
+                id=dev["name"],
+                spare=levels.get("backupPercent") or None,
+                spare_charging=bool(levels.get("backupCharging")),
+            )
+        )
     return out
 
 
@@ -163,11 +187,17 @@ _atk_last: dict[str, Battery] = {}
 
 
 def _read_atk(entry: dict) -> Battery | None:
-    import hid
+    import hid  # ty: ignore[unresolved-import]
 
-    key, name, kind = entry["name"], entry.get("display_name") or entry["name"], device_type(entry.get("type"))
+    key, name, kind = (
+        entry["name"],
+        entry.get("display_name") or entry["name"],
+        device_type(entry.get("type")),
+    )
     vid, pid = (int(v, 16) for v in entry["dongle"])
-    paths = [d["path"] for d in hid.enumerate(vid, pid) if d["usage_page"] == ATK_USAGE_PAGE]
+    paths = [
+        d["path"] for d in hid.enumerate(vid, pid) if d["usage_page"] == ATK_USAGE_PAGE
+    ]
     if not paths:
         return None  # dongle not plugged in
     h = hid.device()
@@ -188,7 +218,9 @@ def _read_atk(entry: dict) -> Battery | None:
         _atk_last[key] = b
         return b
     except OSError:
-        return Battery(name, None, note="dongle busy, is the web hub open?", kind=kind, id=key)
+        return Battery(
+            name, None, note="dongle busy, is the web hub open?", kind=kind, id=key
+        )
     finally:
         h.close()
 
@@ -218,7 +250,9 @@ def read_all(config: dict | None = None) -> list[Battery]:
     def pick(entries: list[dict] | None) -> list[dict]:
         return [e for e in entries or [] if not show or e["name"] in show]
 
-    found = read_steelseries(pick(devices.get("steelseries"))) + read_hid(pick(devices.get("hid")))
+    found = read_steelseries(pick(devices.get("steelseries"))) + read_hid(
+        pick(devices.get("hid"))
+    )
     if order:
         found.sort(key=lambda b: order.index(b.id))
     return found
